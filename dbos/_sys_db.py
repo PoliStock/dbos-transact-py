@@ -263,6 +263,7 @@ class ThreadSafeConditionDict:
     def __init__(self) -> None:
         self._dict: Dict[str, ConditionCount] = {}
         self._lock = threading.Lock()
+        self._timestamps: Dict[str, float] = {}  # Track when each condition was created
 
     def get(self, key: str) -> Optional[threading.Condition]:
         with self._lock:
@@ -281,6 +282,7 @@ class ThreadSafeConditionDict:
                 cc["count"] += 1
                 return False, cc["condition"]
             self._dict[key] = ConditionCount(condition=value, count=1)
+            self._timestamps[key] = time.time()
             return True, value
 
     def pop(self, key: str) -> None:
@@ -291,8 +293,24 @@ class ThreadSafeConditionDict:
                 if cc["count"] == 0:
                     # No more threads waiting on this condition, remove it
                     del self._dict[key]
+                    if key in self._timestamps:
+                        del self._timestamps[key]
             else:
                 dbos_logger.warning(f"Key {key} not found in condition dictionary.")
+
+    def cleanup_old_conditions(self, max_age_seconds: float = 3600) -> None:
+        """Remove conditions older than max_age_seconds that have count=0"""
+        current_time = time.time()
+        with self._lock:
+            keys_to_remove = []
+            for key, cc in self._dict.items():
+                if cc["count"] == 0 and (current_time - self._timestamps.get(key, current_time)) > max_age_seconds:
+                    keys_to_remove.append(key)
+            for key in keys_to_remove:
+                del self._dict[key]
+                if key in self._timestamps:
+                    del self._timestamps[key]
+                dbos_logger.debug(f"Cleaned up orphaned condition for {key}")
 
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -421,6 +439,17 @@ class SystemDatabase(ABC):
         # Now we can run background processes
         self._run_background_processes = True
         self._debug_mode = debug_mode
+
+        # Start cleanup thread for orphaned conditions
+        def cleanup_loop() -> None:
+            while self._run_background_processes:
+                time.sleep(600)  # Every 10 minutes
+                if self._run_background_processes:
+                    self.notifications_map.cleanup_old_conditions()
+                    self.workflow_events_map.cleanup_old_conditions()
+
+        cleanup_thread = threading.Thread(target=cleanup_loop, daemon=True)
+        cleanup_thread.start()
 
     @abstractmethod
     def _create_engine(

@@ -99,17 +99,27 @@ class PostgresSystemDatabase(SystemDatabase):
     def _notification_listener(self) -> None:
         """Listen for PostgreSQL notifications using psycopg."""
         while self._run_background_processes:
+            conn_to_cleanup = None
             try:
                 with self._listener_thread_lock:
-                    self.notification_conn = self.engine.raw_connection()
-                    self.notification_conn.detach()
+                    # Clean up any existing connection first
+                    self._cleanup_connections()
+
+                    # Create new connection
+                    conn_to_cleanup = self.engine.raw_connection()
+                    conn_to_cleanup.detach()
                     psycopg_conn = cast(
-                        psycopg.connection.Connection, self.notification_conn
+                        psycopg.connection.Connection, conn_to_cleanup
                     )
                     psycopg_conn.set_autocommit(True)
 
                     psycopg_conn.execute("LISTEN dbos_notifications_channel")
                     psycopg_conn.execute("LISTEN dbos_workflow_events_channel")
+
+                    # Only assign after successful setup
+                    self.notification_conn = conn_to_cleanup
+                    conn_to_cleanup = None  # Ownership transferred
+
                 while self._run_background_processes:
                     gen = psycopg_conn.notifies()
                     for notify in gen:
@@ -146,6 +156,13 @@ class PostgresSystemDatabase(SystemDatabase):
             except Exception as e:
                 if self._run_background_processes:
                     dbos_logger.warning(f"Notification listener error: {e}")
+                    # Ensure cleanup of partially-created connection
+                    if conn_to_cleanup is not None:
+                        try:
+                            conn_to_cleanup.dbapi_connection.close()
+                            conn_to_cleanup.invalidate()
+                        except Exception:
+                            pass
                     time.sleep(1)
                     # Then the loop will try to reconnect and restart the listener
             finally:

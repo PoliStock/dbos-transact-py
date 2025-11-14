@@ -446,7 +446,13 @@ class DBOS:
                 GlobalParams.executor_id = generate_uuid()
             dbos_logger.info(f"Executor ID: {GlobalParams.executor_id}")
             dbos_logger.info(f"Application version: {GlobalParams.app_version}")
-            self._executor_field = ThreadPoolExecutor(max_workers=sys.maxsize)
+
+            # Calculate a reasonable max_workers based on CPU cores
+            # Allow 50 threads per CPU core (reasonable for I/O-bound workflows)
+            cpu_count = os.cpu_count() or 4
+            max_workers = self._config.get("runtimeConfig", {}).get("max_workflow_threads", cpu_count * 50)
+            dbos_logger.info(f"ThreadPoolExecutor max_workers set to {max_workers}")
+            self._executor_field = ThreadPoolExecutor(max_workers=max_workers)
             self._background_event_loop.start()
             assert self._config["database"]["sys_db_engine_kwargs"] is not None
             # Get the schema configuration, use "dbos" as default
@@ -497,6 +503,11 @@ class DBOS:
 
             # Recover local workflows if not using a recovery service
             if not self.conductor_key and not GlobalParams.dbos_cloud:
+                # Clean up stale active workflows from previous crashed executions
+                if self._active_workflows_set:
+                    dbos_logger.warning(f"Clearing {len(self._active_workflows_set)} stale workflow IDs from previous execution")
+                    self._active_workflows_set.clear()
+
                 dbos_logger.debug("Retrieving local pending workflows for recovery")
                 workflow_ids = self._sys_db.get_pending_workflows(
                     GlobalParams.executor_id, GlobalParams.app_version

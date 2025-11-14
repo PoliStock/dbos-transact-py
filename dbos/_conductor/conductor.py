@@ -87,6 +87,12 @@ class ConductorWebsocket(threading.Thread):
     def run(self) -> None:
         while not self.evt.is_set():
             try:
+                # Clean up old keepalive thread before starting new connection
+                if self.keepalive_thread is not None and self.keepalive_thread.is_alive():
+                    # Stop signal is already set by evt, just wait for it to finish
+                    self.keepalive_thread.join(timeout=2)
+                self.keepalive_thread = None  # Reset
+
                 with connect(
                     self.url,
                     open_timeout=5,
@@ -94,7 +100,7 @@ class ConductorWebsocket(threading.Thread):
                     logger=self.dbos.logger,
                 ) as websocket:
                     self.websocket = websocket
-                    if use_keepalive and self.keepalive_thread is None:
+                    if use_keepalive:
                         self.keepalive_thread = threading.Thread(
                             target=self.keepalive,
                             daemon=True,
