@@ -32,6 +32,7 @@ class DBOSConfig(TypedDict, total=False):
         otlp_logs_endpoints: List[str]: OTLP logs endpoints
         admin_port (int): Admin port
         run_admin_server (bool): Whether to run the DBOS admin server
+        max_workflow_threads (int): Maximum number of concurrent workflow threads. Defaults to cpu_count * 50.
         otlp_attributes (dict[str, str]): A set of custom attributes to apply OTLP-exported logs and traces
         application_version (str): Application version
         executor_id (str): Executor ID, used to identify the application instance in distributed environments
@@ -53,6 +54,7 @@ class DBOSConfig(TypedDict, total=False):
     otlp_logs_endpoints: Optional[List[str]]
     admin_port: Optional[int]
     run_admin_server: Optional[bool]
+    max_workflow_threads: Optional[int]
     otlp_attributes: Optional[dict[str, str]]
     application_version: Optional[str]
     executor_id: Optional[str]
@@ -68,6 +70,7 @@ class RuntimeConfig(TypedDict, total=False):
     setup: Optional[List[str]]
     admin_port: Optional[int]
     run_admin_server: Optional[bool]
+    max_workflow_threads: Optional[int]
 
 
 class DatabaseConfig(TypedDict, total=False):
@@ -146,6 +149,10 @@ def translate_dbos_config_to_config_file(config: DBOSConfig) -> ConfigFile:
     if "run_admin_server" in config:
         translated_config["runtimeConfig"]["run_admin_server"] = config[
             "run_admin_server"
+        ]
+    if "max_workflow_threads" in config:
+        translated_config["runtimeConfig"]["max_workflow_threads"] = config[
+            "max_workflow_threads"
         ]
 
     # Telemetry config

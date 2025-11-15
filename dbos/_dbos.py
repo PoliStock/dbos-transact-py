@@ -447,10 +447,27 @@ class DBOS:
             dbos_logger.info(f"Executor ID: {GlobalParams.executor_id}")
             dbos_logger.info(f"Application version: {GlobalParams.app_version}")
 
+            # Start periodic garbage collection to help with memory leaks
+            import gc
+            import threading
+            def gc_collection_loop() -> None:
+                while self._launched:
+                    try:
+                        import time
+                        time.sleep(30)  # Run every 30 seconds
+                        if self._launched:
+                            collected = gc.collect()
+                            if collected > 0:
+                                dbos_logger.debug(f"Garbage collection freed {collected} objects")
+                    except Exception as e:
+                        dbos_logger.warning(f"Error in garbage collection loop: {e}")
+            gc_thread = threading.Thread(target=gc_collection_loop, daemon=True)
+            gc_thread.start()
+
             # Calculate a reasonable max_workers based on CPU cores
             # Allow 50 threads per CPU core (reasonable for I/O-bound workflows)
             cpu_count = os.cpu_count() or 4
-            max_workers = self._config.get("runtimeConfig", {}).get("max_workflow_threads", cpu_count * 50)
+            max_workers = self._config.get("runtimeConfig", {}).get("max_workflow_threads") or (cpu_count * 50)
             dbos_logger.info(f"ThreadPoolExecutor max_workers set to {max_workers}")
             self._executor_field = ThreadPoolExecutor(max_workers=max_workers)
             self._background_event_loop.start()

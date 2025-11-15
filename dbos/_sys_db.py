@@ -298,8 +298,9 @@ class ThreadSafeConditionDict:
             else:
                 dbos_logger.warning(f"Key {key} not found in condition dictionary.")
 
-    def cleanup_old_conditions(self, max_age_seconds: float = 3600) -> None:
-        """Remove conditions older than max_age_seconds that have count=0"""
+    def cleanup_old_conditions(self, max_age_seconds: float = 3600) -> int:
+        """Remove conditions older than max_age_seconds that have count=0. Returns count of cleaned items."""
+        import gc
         current_time = time.time()
         with self._lock:
             keys_to_remove = []
@@ -311,6 +312,12 @@ class ThreadSafeConditionDict:
                 if key in self._timestamps:
                     del self._timestamps[key]
                 dbos_logger.debug(f"Cleaned up orphaned condition for {key}")
+
+        # Force garbage collection to free circular references in Condition objects
+        if len(keys_to_remove) > 0:
+            gc.collect()
+
+        return len(keys_to_remove)
 
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -442,11 +449,17 @@ class SystemDatabase(ABC):
 
         # Start cleanup thread for orphaned conditions
         def cleanup_loop() -> None:
+            import gc
             while self._run_background_processes:
-                time.sleep(600)  # Every 10 minutes
+                time.sleep(60)  # Every 1 minute (was 10 minutes)
                 if self._run_background_processes:
-                    self.notifications_map.cleanup_old_conditions()
-                    self.workflow_events_map.cleanup_old_conditions()
+                    dbos_logger.debug("Running condition cleanup...")
+                    notifications_cleaned = self.notifications_map.cleanup_old_conditions(max_age_seconds=300)  # 5 minutes instead of 1 hour
+                    workflow_events_cleaned = self.workflow_events_map.cleanup_old_conditions(max_age_seconds=300)
+                    if notifications_cleaned > 0 or workflow_events_cleaned > 0:
+                        dbos_logger.debug(f"Cleaned up {notifications_cleaned + workflow_events_cleaned} orphaned conditions")
+                    # Periodic garbage collection to handle circular references
+                    gc.collect()
 
         cleanup_thread = threading.Thread(target=cleanup_loop, daemon=True)
         cleanup_thread.start()

@@ -52,6 +52,10 @@
               "type": "string"
             },
             "description": "Commands to setup the application execution environment in DBOS Cloud"
+          },
+          "max_workflow_threads": {
+            "type": "integer",
+            "description": "Maximum number of concurrent workflow threads. Defaults to cpu_count * 50"
           }
         }
       },
