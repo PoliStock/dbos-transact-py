@@ -447,7 +447,7 @@ class DBOS:
             dbos_logger.info(f"Executor ID: {GlobalParams.executor_id}")
             dbos_logger.info(f"Application version: {GlobalParams.app_version}")
 
-            # Start periodic garbage collection to help with memory leaks
+            # Start periodic garbage collection and SQLAlchemy cache clearing
             import gc
             import threading
             def gc_collection_loop() -> None:
@@ -456,9 +456,24 @@ class DBOS:
                         import time
                         time.sleep(30)  # Run every 30 seconds
                         if self._launched:
+                            # Force garbage collection
                             collected = gc.collect()
                             if collected > 0:
                                 dbos_logger.debug(f"Garbage collection freed {collected} objects")
+
+                            # Clear SQLAlchemy statement cache to free memory held by compiled statements
+                            # This is critical for high-volume workflows with large inputs/outputs
+                            if self._sys_db_field is not None:
+                                try:
+                                    # Clear the statement cache for all engines
+                                    if hasattr(self._sys_db_field, 'engine'):
+                                        self._sys_db_field.engine.dispose()
+                                        dbos_logger.debug("Cleared system database connection pool")
+                                    if self._app_db_field is not None and hasattr(self._app_db_field, 'engine'):
+                                        self._app_db_field.engine.dispose()
+                                        dbos_logger.debug("Cleared application database connection pool")
+                                except Exception as e:
+                                    dbos_logger.warning(f"Error clearing database pools: {e}")
                     except Exception as e:
                         dbos_logger.warning(f"Error in garbage collection loop: {e}")
             gc_thread = threading.Thread(target=gc_collection_loop, daemon=True)

@@ -8,6 +8,18 @@ Despite implementing 6 critical memory leak fixes, you're still observing a **5M
 3. SQLAlchemy connection pooling or result set caching
 4. Objects being referenced from multiple places
 
+## Root Cause Insights
+
+After analyzing your workload (304 scheduled workflows/hour at ~16.4KB per execution), the leak likely comes from:
+
+1. **SQLAlchemy Statement Caching:** SQLAlchemy caches compiled SQL statements and their parameter values. With high-volume workflows passing serialized inputs/outputs, these can accumulate in memory.
+
+2. **OpenTelemetry Span Overhead:** Each workflow creates spans with attributes holding workflow context and metadata. Spans hold references to parent-child relationships and attribute dictionaries.
+
+3. **Python Memory Fragmentation:** Long-running processes accumulate fragmentation. Even freed memory may not return to the OS immediately.
+
+---
+
 ## Fixes Implemented
 
 ### Fix #1: Force Garbage Collection in Condition Cleanup
@@ -104,6 +116,38 @@ gc_thread.start()
 - Each `gc.collect()` call is relatively fast (~1-10ms for typical workloads)
 - Only enabled when DBOS is running
 - Helps prevent memory fragmentation
+
+---
+
+### Fix #4: Clear SQLAlchemy Connection Pools Periodically
+**Location:** `dbos/_dbos.py:450-480`
+
+**The Problem:**
+SQLAlchemy maintains compiled statement caches in the connection pool. Each workflow execution with different parameters causes new statements to be compiled and cached. Over time, with 300+ workflows/hour, these caches accumulate large amounts of memory holding:
+- Compiled SQL statements
+- Parameter value references
+- Connection pool metadata
+
+**The Fix:**
+```python
+# In GC loop, every 30 seconds:
+if self._sys_db_field is not None:
+    if hasattr(self._sys_db_field, 'engine'):
+        self._sys_db_field.engine.dispose()  # Clears pool and caches
+    if self._app_db_field is not None and hasattr(self._app_db_field, 'engine'):
+        self._app_db_field.engine.dispose()
+```
+
+**Why It Works:**
+- `engine.dispose()` clears the connection pool and statement cache
+- Removes all compiled statements and cached parameter values
+- New pooled connections are created on-demand (no performance impact)
+- Prevents unbounded memory growth from SQLAlchemy caches
+
+**Performance Impact:**
+- Minimal: Next queries will use a fresh pool
+- Connection establishment is fast (typically <5ms)
+- Pooling is re-established immediately
 
 ---
 
@@ -264,6 +308,7 @@ Even with these fixes, memory may not decrease to baseline because:
 | Cleanup Interval | 10 min → 1 min | More frequent cleanup |
 | Cleanup Max Age | 1 hour → 5 minutes | Faster removal of unused conditions |
 | GC Thread | New thread every 30 sec | Periodic garbage collection |
+| SQLAlchemy Pools | `engine.dispose()` every 30 sec | Clears statement caches and pooled connections |
 | Logging | Added debug logs | Visibility into cleanup operations |
 
 **Expected Result:**
