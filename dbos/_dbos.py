@@ -5,7 +5,6 @@ import copy
 import hashlib
 import inspect
 import os
-import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -471,10 +470,10 @@ class DBOS:
             dbos_logger.info(f"Executor ID: {GlobalParams.executor_id}")
             dbos_logger.info(f"Application version: {GlobalParams.app_version}")
 
-            max_workers = self._config.get("runtimeConfig", {}).get("max_workflow_threads") or sys.maxsize
-            dbos_logger.info(f"ThreadPoolExecutor max_workers set to {max_workers}")
+            max_executor_threads = self._config.get("runtimeConfig", {}).get("max_executor_threads", None)
 
-            self._executor_field = ThreadPoolExecutor(max_workers=max_workers)
+            self._executor_field = ThreadPoolExecutor(max_workers=max_executor_threads)
+            
             self._background_event_loop.start()
             assert self._config["database"]["sys_db_engine_kwargs"] is not None
             # Get the schema configuration, use "dbos" as default
@@ -585,6 +584,17 @@ class DBOS:
                 self._background_threads.append(poller_thread)
             self._registry.pollers = []
 
+            # Start executor monitoring thread for debugging thread growth
+            monitor_evt = threading.Event()
+            self.background_thread_stop_events.append(monitor_evt)
+            monitor_thread = threading.Thread(
+                target=self._monitor_executor_threads,
+                args=(monitor_evt,),
+                daemon=True,
+            )
+            monitor_thread.start()
+            self._background_threads.append(monitor_thread)
+
             dbos_logger.info("DBOS launched!")
 
             if self.conductor_key is None and os.environ.get("DBOS__CLOUD") != "true":
@@ -627,6 +637,24 @@ class DBOS:
         ), "The system database cannot be reset after DBOS is launched. Resetting the system database is a destructive operation that should only be used in a test environment."
 
         SystemDatabase.reset_system_database(get_system_database_url(self._config))
+
+    def _monitor_executor_threads(self, stop_event: threading.Event) -> None:
+        """Monitor and log the number of threads in the executor pool."""
+        interval_sec = 10.0  # Log every 10 seconds
+        max_observed = 0
+        while not stop_event.is_set():
+            if stop_event.wait(timeout=interval_sec):
+                return
+            if self._executor_field is not None:
+                # Access the internal _threads set (this is implementation detail but useful for debugging)
+                thread_count = len(self._executor_field._threads)
+                max_observed = max(max_observed, thread_count)
+                total_threads = threading.active_count()
+                pending_tasks = self._executor_field._work_queue.qsize()
+                dbos_logger.info(
+                    f"[Executor Monitor] Executor threads: {thread_count} (max: {max_observed}), "
+                    f"Pending tasks: {pending_tasks}, Total process threads: {total_threads}"
+                )
 
     def _destroy(self, *, workflow_completion_timeout_sec: int) -> None:
         self._initialized = False
